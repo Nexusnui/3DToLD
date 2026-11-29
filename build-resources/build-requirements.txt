@@ -1,4 +1,5 @@
 build
+setuptools >= 84.2.1
 pyinstaller
 numpy==2.5.4
 cascadio==0.1.1
