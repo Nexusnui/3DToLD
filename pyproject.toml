@@ -50,6 +50,9 @@ Issues = "https://github.com/Nexusnui/3DToLD/issues"
 [project.gui-scripts]
 3DToLD = "ThreeDToLD.app:run"
 
+[dependency-groups]
+build-dependencies = ["build", "pyinstaller"]
+
 [tool.setuptools.dynamic]
 version = {attr = "ThreeDToLD._version.__version__"}
 
