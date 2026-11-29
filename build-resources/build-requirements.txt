@@ -1,3 +1,5 @@
+build
+pyinstaller
 numpy==2.5.4
 cascadio==0.1.1
 charset-normalizer==3.5.2
