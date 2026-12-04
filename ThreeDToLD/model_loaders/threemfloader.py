@@ -87,7 +87,19 @@ class Threemfloader(Modelloader):
 
         # Collect Data from 3mf file
         with ZipFile(filepath) as file_3mf:
-            with file_3mf.open("3D/3dmodel.model", "r") as model_file:
+            file_list = file_3mf.namelist()
+            model_file = "3D/3dmodel.model"
+            if "_rels/.rels" in file_list:
+                with file_3mf.open("_rels/.rels", "r") as rel_file:
+                    relations: etree._Element | None = etree.parse(rel_file).getroot()
+                    for element in relations.getchildren():
+                        if element.attrib.has_key("Type") and element.attrib["Type"] == "http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel":
+                            model_file = element.attrib["Target"].removeprefix("/")
+
+            if model_file not in file_list:
+                raise Missing3mfElementError("3mf contains no model")
+
+            with file_3mf.open(model_file, "r") as model_file:
                 model_3mf: etree._Element | None = etree.parse(model_file).getroot()
             if model_3mf.attrib.has_key("unit"):
                 self.unit = model_3mf.attrib["unit"]
