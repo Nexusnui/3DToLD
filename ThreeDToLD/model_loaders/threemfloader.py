@@ -79,14 +79,16 @@ class Threemfloader(Modelloader):
         self.colour_groups: dict = {}
         self.sub_models: dict = {}
         self.meshes: list = []
+        self.filepath: str | None = None
 
-    def load_model(self, filepath) -> Scene:
+    def load_model(self, file) -> Scene:
         if not self.was_reset:
             self.__init__()
         self.was_reset = False
+        self.filepath = file
 
         # Collect Data from 3mf file
-        with ZipFile(filepath) as file_3mf:
+        with ZipFile(file) as file_3mf:
             file_list = file_3mf.namelist()
             model_file = "3D/3dmodel.model"
             if "_rels/.rels" in file_list:
@@ -256,9 +258,10 @@ class Threemfloader(Modelloader):
 
         self.model.units = self.unit
         self.model.metadata = self.metadata
+        self.filepath = None
         return self.model
 
-    def collect_object_meshes(self, object_id: str, transform: str, depth: int):
+    def collect_object_meshes(self, object_id: str, transform: str | list, depth: int):
         if object_id not in self.sub_models:
             # Not a model
             return
@@ -275,6 +278,26 @@ class Threemfloader(Modelloader):
                     if component.attrib.has_key("transform"):
                         component_transform = _combine_transforms(transform, component.attrib["transform"])
                     component_id = component.attrib["objectid"]
-                    self.collect_object_meshes(component_id, component_transform, depth + 1)
+                    if component.attrib.has_key('{http://schemas.microsoft.com/3dmanufacturing/production/2015/06}path'):
+                        object_file = component.attrib['{http://schemas.microsoft.com/3dmanufacturing/production/2015/06}path'].removeprefix("/")
+                        self.collect_meshes_from_file(object_file, component_transform, index)
+                    else:
+                        self.collect_object_meshes(component_id, component_transform, depth + 1)
             elif content_tag == "mesh":
                 self.meshes.append((build_object, transform, index))
+
+
+    def collect_meshes_from_file(self, object_file: str, component_transform: str | list, index: int) -> None:
+        with ZipFile(self.filepath) as file_3mf:
+            with file_3mf.open(object_file, "r") as model_file:
+                object_model: etree._Element | None = etree.parse(model_file).getroot()
+                for element in object_model.getchildren():
+                    if _get_tag_type(element) == "resources":
+                        for resource in element.getchildren():
+                            if _get_tag_type(resource) == "object":
+                                if resource.attrib.has_key("transform"):
+                                    component_transform = _combine_transforms(component_transform, resource.attrib["transform"])
+                                for content in resource.getchildren():
+                                    if _get_tag_type(content) == "mesh":
+                                        self.meshes.append((resource, component_transform, index))
+
