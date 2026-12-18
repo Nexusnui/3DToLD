@@ -12,8 +12,9 @@
 
 import colorsys
 
-from PyQt6.QtCore import (Qt, pyqtSignal, QPointF)
+from PyQt6.QtCore import (Qt, pyqtSignal, QPointF, QRegularExpression)
 from PyQt6.QtWidgets import QWidget
+from PyQt6.QtGui import QRegularExpressionValidator, QIntValidator
 
 from .ui_main import Ui_ColorPicker as Ui_Main
 
@@ -38,10 +39,17 @@ class ColorPicker(QWidget):
         # Connect update functions
         self.ui.hue.mouseMoveEvent = self.moveHueSelector
         self.ui.hue.mousePressEvent = self.moveHueSelector
+        int_validator = QIntValidator(self)
+        int_validator.setRange(0, 255)
         self.ui.red.textEdited.connect(self.rgbaChanged)
+        self.ui.red.setValidator(int_validator)
         self.ui.green.textEdited.connect(self.rgbaChanged)
+        self.ui.green.setValidator(int_validator)
         self.ui.blue.textEdited.connect(self.rgbaChanged)
+        self.ui.blue.setValidator(int_validator)
         self.ui.alpha.textEdited.connect(self.rgbaChanged)
+        self.ui.alpha.setValidator(int_validator)
+        self.ui.hex.setValidator(QRegularExpressionValidator(QRegularExpression(r"[0-9a-f]{6}")))
         self.ui.hex.textEdited.connect(self.hexChanged)
 
         # Connect selector moving function
