@@ -31,13 +31,13 @@ dependencies = [
   "meshio==5.3.5",
   "networkx==3.7",
   "pillow==13.0.0",
-  "platformdirs==4.14.10",
+  "platformdirs==4.16.0",
   "pycollada==0.9.3",
   "PyQt6==6.12.1",
   "PyQt6-WebEngine==6.140.0",
   "requests==2.34.2",
   "scipy==1.18.1",
-  "trimesh==5.2.3",
+  "trimesh==5.2.5",
   "tomlkit==0.15.3",
   "pyqtdarktheme-fork==2.3.6"
 ]
