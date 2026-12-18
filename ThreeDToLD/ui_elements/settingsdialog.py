@@ -301,9 +301,8 @@ class SettingsDialog(QDialog):
         fourth_tab_layout.addRow(default_colour_categories_label, default_colour_categories_button)
 
         self.convert_colours_on_load_check: QCheckBox = QCheckBox()
-        convert_colours_on_load_label = QLabel("Convert to LDraw Colours on Load ℹ️❗")
-        convert_colours_on_load_label.setToolTip("Use default colour categories to convert colours on file import.\n"
-                                                 "Not implemented Yet!")
+        convert_colours_on_load_label = QLabel("Convert to LDraw Colours on Load ℹ️")
+        convert_colours_on_load_label.setToolTip("Use default colour categories to convert colours on file import.")
 
         self.convert_colours_on_load_check.checkStateChanged.connect(self.input_changed)
         fourth_tab_layout.addRow(convert_colours_on_load_label, self.convert_colours_on_load_check)
