@@ -3,11 +3,13 @@ import trimesh
 import trimesh.visual.material
 from trimesh.base import Trimesh
 import os
+import io
 from ThreeDToLD.appexcetions import *
-from ThreeDToLD.brick_data.brickcolour import Brickcolour, get_closest_brickcolour_by_rgb_colour, \
-    get_all_brickcolours
+from ThreeDToLD.brick_data.brickcolour import Brickcolour, get_closest_brickcolour_by_rgba_colour, \
+    get_all_brickcolours, Colourtype
 import numpy as np
 from collections import OrderedDict
+from ThreeDToLD.model_loaders.modelloader import Modelloader
 from ThreeDToLD.model_loaders.autoloader import Autoloader
 from ThreeDToLD.matrix_functions import is_identity_matrix
 from enum import Enum
@@ -84,47 +86,57 @@ class UpAxis(Enum):
     def from_string(axisname: str):
         axisname = axisname.lower()
 
-        if axisname in ["+z", "z+"]:
+        if axisname in ["+z", "z+", "z"]:
             return UpAxis.posZ
-        elif axisname in ["+y", "y+"]:
+        elif axisname in ["+y", "y+", "y"]:
             return UpAxis.posY
         elif axisname in ["-y", "y-"]:
             return UpAxis.negY
         else:
             # Unknown/No Axis return -Y as default as it does not transform the model
             return UpAxis.negY
+
     @staticmethod
     def get_membernames_as_string() -> list[str]:
         return [member.value[0] for member in list(UpAxis)]
 
 
 class LdrawObject:
-    def __init__(self, filepath: str = None,
-                 name="", bricklinknumber="", author="", category="", keywords=None,
-                 part_license=None, autoload=True):
-        self.cached_colour_definitions = OrderedDict()
-        self.name = name
-        self.author = author
-        self.part_license = part_license
-        self.bricklinknumber = bricklinknumber
-        self.category = category
-        self.keywords = keywords
-        self.model_loaded = False
+    def __init__(self, filepath: str | None = None,
+                 name: str = "", bricklinknumber: str = "", author: str = "",
+                 category: str = "", keywords: list[str] | None = None,
+                 part_license: str | None = None, autoload: bool = True):
+        self.cached_colour_definitions: OrderedDict = OrderedDict()
+        self.name: str = name
+        self.author: str = author
+        self.part_license: str | None = part_license
+        self.bricklinknumber: str = bricklinknumber
+        self.category: str = category
+        self.keywords: list[str] | None = keywords
+        self.model_loaded: bool = False
+
+        self.size = None
+
+        self.subparts: list[Subpart] = []
+        self.scene: trimesh.scene.Scene | None = None
 
         if autoload:
             if filepath is None:
                 raise ValueError("No Filepath given with autoload activated")
             self.load_scene(filepath)
 
-    def load_scene(self, filepath: str, scale=1, multi_object=True, multicolour=True,
-                   orientation=UpAxis.posZ, override_metadata=True,
-                   loader=Autoloader(), unit_conversion=LDrawConversionFactor.Auto
+    def load_scene(self, filepath: str, scale: int | float = 1, multi_object: bool = True, multicolour: bool = True,
+                   orientation: UpAxis = UpAxis.posZ, override_metadata: bool = True,
+                   loader: Modelloader = Autoloader(),
+                   unit_conversion: LDrawConversionFactor = LDrawConversionFactor.Auto,
+                   apply_simplification: bool = False, use_percentage_simplification: bool = True,
+                   simplification_factor: float | int = 0.5,
                    ):
 
         _, file_extension = os.path.splitext(filepath)
 
         try:
-            scene, metadata = loader.load_model(filepath)
+            scene = loader.load_model(filepath)
         except NotImplementedError as exc:
             raise FileTypeUnsupportedError("The filetype is not supported by Trimesh") from exc
         except (Missing3mfElementError, RecursionError) as exc:
@@ -136,12 +148,12 @@ class LdrawObject:
             raise LoaderError("Exception in Loader") from exc
 
         if override_metadata:
-            if "name" in metadata:
-                self.name = metadata["name"]
-            if "author" in metadata:
-                self.author = metadata["author"]
-            if "license" in metadata:
-                self.part_license = metadata["license"]
+            if "name" in scene.metadata:
+                self.name = scene.metadata["name"]
+            if "author" in scene.metadata:
+                self.author = scene.metadata["author"]
+            if "license" in scene.metadata:
+                self.part_license = scene.metadata["license"]
 
         if unit_conversion == LDrawConversionFactor.Auto:
             unit_conversion = LDrawConversionFactor.from_string(scene.units)
@@ -264,7 +276,11 @@ class LdrawObject:
 
         self.size = scene.extents
 
-        self.subparts = []
+        if apply_simplification:
+            if use_percentage_simplification:
+                scene.simplify_quadric_decimation(percent=simplification_factor)
+            else:
+                scene.simplify_quadric_decimation(face_count=simplification_factor)
 
         scene_graph = scene.graph.transforms
         for node in scene_graph.nodes:
@@ -283,7 +299,7 @@ class LdrawObject:
                     if default_colour:
                         main_colour = Brickcolour("16")
                     else:
-                        hexcolour = rgba_to_hex(geometry.visual.main_color)[:7]
+                        hexcolour = rgba_to_hex(geometry.visual.main_color)
                         main_colour = Brickcolour(hexcolour)
                 if "matrix" in scene_graph.edge_data[("world", node)]:
                     transformation_matrix = scene_graph.edge_data[("world", node)]["matrix"]
@@ -295,7 +311,7 @@ class LdrawObject:
         self.scene = scene
         self.model_loaded = True
 
-    def convert_to_dat_file(self, filepath=None, one_file=False):
+    def convert_to_dat_file(self, filepath=None, one_file=False) -> str | None:
         """
                 Loader used to load a 3D model from file
                 :param filepath:
@@ -378,18 +394,18 @@ class LdrawObject:
                         # Todo: Case filepath = None
                         subfilepath = f"{sub_dir}{subfilename}"
                         part.convert_to_dat_file(subfilepath, filename, self.author, license_line)
-                    tm_a = f"{part.transformation_matrix[0][0]:f}"
-                    tm_b = f"{part.transformation_matrix[0][1]:f}"
-                    tm_c = f"{part.transformation_matrix[0][2]:f}"
-                    tm_d = f"{part.transformation_matrix[1][0]:f}"
-                    tm_e = f"{part.transformation_matrix[1][1]:f}"
-                    tm_f = f"{part.transformation_matrix[1][2]:f}"
-                    tm_g = f"{part.transformation_matrix[2][0]:f}"
-                    tm_h = f"{part.transformation_matrix[2][1]:f}"
-                    tm_i = f"{part.transformation_matrix[2][2]:f}"
-                    tm_x = f"{part.transformation_matrix[0][3]:f}"
-                    tm_y = f"{part.transformation_matrix[1][3]:f}"
-                    tm_z = f"{part.transformation_matrix[2][3]:f}"
+                    tm_a = f"{part.applied_transformation_matrix[0][0]:f}"
+                    tm_b = f"{part.applied_transformation_matrix[0][1]:f}"
+                    tm_c = f"{part.applied_transformation_matrix[0][2]:f}"
+                    tm_d = f"{part.applied_transformation_matrix[1][0]:f}"
+                    tm_e = f"{part.applied_transformation_matrix[1][1]:f}"
+                    tm_f = f"{part.applied_transformation_matrix[1][2]:f}"
+                    tm_g = f"{part.applied_transformation_matrix[2][0]:f}"
+                    tm_h = f"{part.applied_transformation_matrix[2][1]:f}"
+                    tm_i = f"{part.applied_transformation_matrix[2][2]:f}"
+                    tm_x = f"{part.applied_transformation_matrix[0][3]:f}"
+                    tm_y = f"{part.applied_transformation_matrix[1][3]:f}"
+                    tm_z = f"{part.applied_transformation_matrix[2][3]:f}"
                     # Todo: Improve precision of floats to string conversion (np.float64(1))
                     code = part.main_colour.colour_code
                     if not one_file:
@@ -410,10 +426,7 @@ class LdrawObject:
             if filepath is None:
                 return file.get_result()
 
-    def set_main_colour(self, colour: Brickcolour):
-        if not self.model_loaded:
-            raise Exception("No model loaded")
-        self.main_colour = colour
+    def apply_colour(self, colour: Brickcolour):
         for part in self.subparts:
             part.apply_color(colour, None)
 
@@ -423,45 +436,78 @@ class LdrawObject:
         moved_part = self.subparts.pop(from_index)
         self.subparts.insert(to_index, moved_part)
 
-    def generate_outlines(self, angle_threshold=85, merge_vertices=False):
+    def generate_outlines(self, angle_threshold: int | float = 85, merge_vertices: bool = False):
         if not self.model_loaded:
             raise Exception("No model loaded")
         for subpart in self.subparts:
             subpart.generate_outlines(angle_threshold, merge_vertices)
 
-    def map_to_ldraw_colours(self, included_colour_categories):
+    def map_to_ldraw_colours(self, included_colour_categories: list[str]):
         if not self.model_loaded:
             raise Exception("No model loaded")
         for subpart in self.subparts:
             subpart.map_to_ldraw_colours(included_colour_categories)
 
+    def contains_alpha_colours(self) -> bool:
+        for subpart in self.subparts:
+            if subpart.contains_alpha_colours():
+                return True
+        return False
+
     def delete_subpart(self, subpart):
         self.subparts.remove(subpart)
         self.scene.delete_geometry(subpart.node_key)
 
+    def apply_transform(self, transformation_matrix = None, angles = None, translation = None, convert_to_radians = True):
+        """
+                Apply transformation matrix or rotation and/or translation.
+                If all values are None previously applied values are reset.
+                :param transformation_matrix:
+                    A transformation matrix that is applied to all subparts.
+                    Overrides angles and translation if supplied.
+                :param angles:
+                    An array containing rotation values for x,y,z axis.
+                :param translation:
+                    An array containing translation values for x,y,z axis.
+                :param convert_to_radians:
+                    Convert angles from degrees to radians.
+        """
+        if not self.model_loaded:
+            raise Exception("No model loaded")
+        for subpart in self.subparts:
+            subpart.apply_transform(transformation_matrix, angles, translation, convert_to_radians)
+
 
 class Subpart:
     def __init__(self, mesh: Trimesh,
-                 transformation_matrix,
+                 transformation_matrix: np.ndarray,
                  name: str,
-                 main_colour: Brickcolour = None,
-                 cached_colour_definitions: OrderedDict = OrderedDict(),
-                 node_key: str = None,
-                 colours: OrderedDict = None,
-                 outlines: list = None
+                 main_colour: Brickcolour | None = None,
+                 cached_colour_definitions: OrderedDict | None = None,
+                 node_key: str | None = None,
+                 colours: OrderedDict | None = None,
+                 outlines: list | None = None,
+                 applied_transformation_matrix: np.ndarray | None= None
                  ):
-        self.mesh = mesh
-        self.name = name
+        self.mesh: Trimesh = mesh
+        self.name: str = name
         self.transformation_matrix = transformation_matrix
+        self.applied_transformation_matrix = transformation_matrix.copy() if applied_transformation_matrix is None \
+            else applied_transformation_matrix
         self.vertices_with_transform = None
-        self.cached_colour_definitions = cached_colour_definitions
-        self.node_key = node_key
-        if outlines is None:
-            self.outlines = []
+        if cached_colour_definitions is None:
+            self.cached_colour_definitions: OrderedDict = OrderedDict()
         else:
-            self.outlines = outlines
-        self.outlines_only = False
-        self.multicolour = False
+            self.cached_colour_definitions: OrderedDict = cached_colour_definitions
+        self.node_key: str | None = node_key
+        if outlines is None:
+            self.outlines: list = []
+        else:
+            self.outlines: list = outlines
+        self.outlines_only: bool = False
+        self.multicolour: bool = False
+        self.colours: OrderedDict | None = colours
+        self.main_colour: Brickcolour = Brickcolour("16")
         if colours is None:
             self._colour_from_mesh(main_colour)
         else:
@@ -471,7 +517,7 @@ class Subpart:
         if not self.mesh.visual.defined:
             if main_colour is not None:
                 self.main_colour = main_colour
-                if self.main_colour.colour_type == "LDraw" and self.main_colour.ldrawname != "Undefined":
+                if self.main_colour.colour_type in (Colourtype.LDRAW, Colourtype.ALPHA) and self.main_colour.ldrawname != "Undefined":
                     self.cached_colour_definitions[self.main_colour.colour_code] = self.main_colour.get_ldraw_line()
             else:
                 self.main_colour = Brickcolour("16")
@@ -480,17 +526,13 @@ class Subpart:
         else:
             self.colours = OrderedDict()
             is_invisible = True
-            has_transparency = False
             for index, colour in enumerate(self.mesh.visual.face_colors):
                 hex_colour = rgba_to_hex(colour)
                 if hex_colour in self.colours:
                     self.colours[hex_colour][1].append(index)
                 else:
-                    brickcolour = Brickcolour(hex_colour[:7])
-                    brickcolour.alpha = str(colour[3])
+                    brickcolour = Brickcolour(hex_colour)
                     self.colours[hex_colour] = [brickcolour, [index]]
-                    if not has_transparency and colour[3] > 0 and colour[3] > 255:
-                        has_transparency = True
                     if is_invisible and colour[3] > 0:
                         is_invisible = False
             if len(self.colours) > 1:
@@ -501,20 +543,26 @@ class Subpart:
                 else:
                     self.main_colour = main_colour
                     if self.main_colour:
-                        if self.main_colour.colour_type == "LDraw" and self.main_colour.ldrawname != "Undefined":
+                        if self.main_colour.colour_type in (Colourtype.LDRAW, Colourtype.ALPHA) and self.main_colour.ldrawname != "Undefined":
                             self.cached_colour_definitions[
                                 self.main_colour.colour_code] = self.main_colour.get_ldraw_line()
+                for colour in self.colours.values():
+                    if colour[0].colour_type in (Colourtype.LDRAW, Colourtype.ALPHA):
+                        self.cached_colour_definitions[
+                            colour[0].colour_code] = colour[0].get_ldraw_line()
             else:
                 if main_colour is not None:
+                    if main_colour.colour_type == Colourtype.ALPHA and int(main_colour.alpha) == 0:
+                        main_colour.convert_to_opaque_colour()
                     self.main_colour = main_colour
-                    if self.main_colour.colour_type == "LDraw" and self.main_colour.ldrawname != "Undefined":
+                    if self.main_colour.colour_type in (Colourtype.LDRAW, Colourtype.ALPHA) and self.main_colour.ldrawname != "Undefined":
                         self.cached_colour_definitions[self.main_colour.colour_code] = self.main_colour.get_ldraw_line()
                     self.apply_color()
                 else:
                     self.main_colour = self.colours.popitem()[1][0]
             if is_invisible:
                 for key, value in self.colours.items():
-                    value[0].alpha = "255"
+                    value[0].convert_to_opaque_colour()
                     self.apply_color(key=key)
 
     def _colour_from_dict(self, colours: OrderedDict, main_colour: Brickcolour):
@@ -533,7 +581,7 @@ class Subpart:
     def apply_color(self, colour: Brickcolour = None, key=None):
         if colour is not None:
             if (colour.colour_code not in self.cached_colour_definitions
-                    and colour.colour_type == "LDraw" and colour.ldrawname != "Undefined"):
+                    and colour.colour_type in (Colourtype.LDRAW, Colourtype.ALPHA) and colour.ldrawname != "Undefined"):
                 self.cached_colour_definitions[colour.colour_code] = colour.get_ldraw_line()
 
         if not self.multicolour or key is None:
@@ -548,11 +596,11 @@ class Subpart:
             if colour is None:
                 colour = self.colours[key][0]
                 if (colour.colour_code not in self.cached_colour_definitions
-                        and colour.colour_type == "LDraw" and colour.ldrawname != "Undefined"):
+                        and colour.colour_type in (Colourtype.LDRAW, Colourtype.ALPHA) and colour.ldrawname != "Undefined"):
                     self.cached_colour_definitions[colour.colour_code] = colour.get_ldraw_line()
             self.colours[key][0] = colour
 
-    def merge_duplicate_colours(self, apply_after=False):
+    def merge_duplicate_colours(self, apply_after: bool = False):
         new_colours = OrderedDict()
         for key in self.colours:
             colour = self.colours[key][0]
@@ -568,21 +616,21 @@ class Subpart:
             self.multicolour = False
             self.main_colour = self.colours.popitem()[1][0]
 
-    def map_to_ldraw_colours(self, included_colour_categories):
+    def map_to_ldraw_colours(self, included_colour_categories: list[str]):
         colourlist = get_all_brickcolours(included_colour_categories)
         if self.multicolour:
             for key in self.colours:
-                if self.colours[key][0].colour_type == "Direct":
-                    rgb_values = self.colours[key][0].rgb_values
-                    mappedcolor = get_closest_brickcolour_by_rgb_colour(rgb_values, colourlist)
+                if self.colours[key][0].colour_type in (Colourtype.DIRECT, Colourtype.ALPHA):
+                    rgba_values = self.colours[key][0].hex_rgba
+                    mappedcolor = get_closest_brickcolour_by_rgba_colour(rgba_values, colourlist)
                     self.colours[key][0] = mappedcolor
             self.merge_duplicate_colours(True)
-        elif self.main_colour.colour_type != "LDraw":
-            rgb_values = self.main_colour.rgb_values
-            mappedcolor = get_closest_brickcolour_by_rgb_colour(rgb_values, colourlist)
+        elif self.main_colour.colour_type in (Colourtype.DIRECT, Colourtype.ALPHA):
+            rgba_values = self.main_colour.hex_rgba
+            mappedcolor = get_closest_brickcolour_by_rgba_colour(rgba_values, colourlist)
             self.apply_color(mappedcolor)
 
-    def convert_to_dat_file(self, filepath, main_file_name, author, license_line):
+    def convert_to_dat_file(self, filepath, main_file_name: str, author: str, license_line: str):
         filename = fr"s\{os.path.basename(filepath)}"
         header = self.get_ldraw_header(filename, main_file_name, author, license_line, internal_file=False)
         with open(filepath, "w", encoding="utf-8") as file:
@@ -590,7 +638,8 @@ class Subpart:
             for line in self.to_ldraw_lines():
                 file.write(line)
 
-    def get_ldraw_header(self, filename, main_file_name, author, license_line, define_colours=False, internal_file=True):
+    def get_ldraw_header(self, filename, main_file_name: str, author: str, license_line: str,
+                         define_colours: bool = False, internal_file: bool = True):
         colour_definitions = ""
         if define_colours:
             for definition_line in self.cached_colour_definitions.values():
@@ -610,13 +659,13 @@ class Subpart:
                   f"0 BFC CERTIFY CCW\n")
         return header
 
-    def to_ldraw_lines(self, color_code="16", apply_transform=False):
+    def to_ldraw_lines(self, color_code: str = "16", apply_transform: bool = False):
         vertices = self.mesh.vertices
-        if apply_transform and not is_identity_matrix(self.transformation_matrix):
+        if apply_transform and not is_identity_matrix(self.applied_transformation_matrix):
             if self.vertices_with_transform is None:
                 self.vertices_with_transform = trimesh.transformations.transform_points(
                     self.mesh.vertices.copy(),
-                    self.transformation_matrix,
+                    self.applied_transformation_matrix,
                     True)
             vertices = self.vertices_with_transform
         if self.multicolour:
@@ -638,7 +687,7 @@ class Subpart:
             yield (f"2 24 {vertices[outline[0]][0]} {vertices[outline[0]][1]} {vertices[outline[0]][2]} "
                    f"{vertices[outline[1]][0]} {vertices[outline[1]][1]} {vertices[outline[1]][2]}\n")
 
-    def generate_outlines(self, angle_threshold=85, merge_vertices=False):
+    def generate_outlines(self, angle_threshold: int | float = 85, merge_vertices: bool = False):
         mesh = self.mesh
         if merge_vertices:
             self.mesh.merge_vertices()
@@ -658,8 +707,10 @@ class Subpart:
             faces = []
             outlines = None
             for colour_key in split_keys:
+                process = True
                 if colour_key == "outlines":
                     outlines = self.outlines
+                    process = False
                 else:
                     if colour_key not in self.colours:
                         raise ValueError(f"Colour key '{colour_key}' not in subpart.colours")
@@ -671,8 +722,7 @@ class Subpart:
                     ]
                     for face_index in self.colours[colour_key][1]:
                         faces.append(self.mesh.faces[face_index])
-
-            new_geometry = Trimesh(vertices=self.mesh.vertices, faces=faces)
+            new_geometry = Trimesh(vertices=self.mesh.vertices, faces=faces, process=process)
             node_key = parent.scene.add_geometry(new_geometry, transform=self.transformation_matrix)
             new_name = f"{self.name}-{group+1}"
             if len(faces) == 0 and outlines is not None:
@@ -685,12 +735,43 @@ class Subpart:
                 self.cached_colour_definitions,
                 node_key,
                 colours,
-                outlines
+                outlines,
+                self.applied_transformation_matrix.copy(),
             )
             split_subparts.append(new_subpart)
         parent.delete_subpart(self)
         parent.subparts.extend(split_subparts)
         return split_subparts
+
+
+    def apply_transform(self, transformation_matrix = None, angles = None, translate = None, convert_to_radians = True):
+        self.vertices_with_transform = None
+        if ((is_identity_matrix(transformation_matrix) or transformation_matrix is None)
+                and angles is None and translate is None
+        ):
+            self.applied_transformation_matrix = self.transformation_matrix.copy()
+            return
+        if transformation_matrix is not None:
+            self.applied_transformation_matrix = trimesh.transformations.concatenate_matrices(
+                [transformation_matrix, self.transformation_matrix]
+            )
+        else:
+            if convert_to_radians:
+                angles = np.radians(angles)
+            combined_transformation_matrix = trimesh.transformations.compose_matrix(angles=angles, translate=translate)
+            self.applied_transformation_matrix = trimesh.transformations.concatenate_matrices(
+                combined_transformation_matrix, self.transformation_matrix
+            )
+
+    def contains_alpha_colours(self) -> bool:
+        # Returns True if the subpart has any Transparent Direct Colours
+        if not self.multicolour:
+            return self.main_colour.colour_type == Colourtype.ALPHA
+
+        for key in self.colours:
+            if self.colours[key][0].colour_type == Colourtype.ALPHA:
+                return True
+        return False
 
 
 class ResultWriter:
@@ -699,10 +780,9 @@ class ResultWriter:
         self.filepath = filepath
 
     def __enter__(self):
+        self._result: list[str] | io.TextIOWrapper = []
         if self._is_file_writer:
             self._result = open(self.filepath, "w", encoding="utf-8")
-        else:
-            self._result = []
         return self
 
     def __exit__(self, *args):
@@ -722,30 +802,17 @@ class ResultWriter:
         else:
             self._result.extend(lines)
 
-    def get_result(self):
+    def get_result(self) -> str | None:
         if not self._is_file_writer:
             return "".join(self._result)
         return None
 
 
-def rgba_to_hex(color):
-    def __color_to_hex(number: int):
-        if number == 0:
-            hex_number = "00"
-        else:
-            hex_number = hex(number).lstrip("0x")
-        if len(hex_number) < 2:
-            hex_number = "0" + hex_number
-        return hex_number
-
-    r = __color_to_hex(color[0])
-    g = __color_to_hex(color[1])
-    b = __color_to_hex(color[2])
-    a = __color_to_hex(color[3])
-    return f"#{r}{g}{b}{a}"
+def rgba_to_hex(color) -> str:
+    return '#%02x%02x%02x%02x' % (color[0], color[1], color[2], color[3])
 
 
-default_part_licenses = [
+default_part_licenses: list[str] = [
     "Licensed under CC BY 4.0 : see CAreadme.txt ",
     "Licensed under CC BY 2.0 and CC BY 4.0 : see CAreadme.txt",
     "Redistributable under CCAL version 2.0 : see CAreadme.txt",

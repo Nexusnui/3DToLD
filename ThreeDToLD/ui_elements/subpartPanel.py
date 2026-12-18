@@ -17,7 +17,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ThreeDToLD.brick_data.ldrawObject import LdrawObject, Subpart
-from ThreeDToLD.brick_data.brickcolour import Brickcolour, is_brickcolour, get_contrast_colour
+from ThreeDToLD.brick_data.brickcolour import Brickcolour, is_brickcolour, get_contrast_colour, Colourtype
 from ThreeDToLD.ui_elements.brickcolourwidget import BrickcolourWidget, BrickcolourDialog, ColourCategoriesDialog, SplitColourDialog
 from ThreeDToLD.ui_elements.line_generation_dialog import LineGenerationDialog, LinePreset
 from ThreeDToLD.ui_elements.exceptiondialog import ExceptionDialog
@@ -210,7 +210,7 @@ class SubpartTab(QWidget):
             self.setDisabled(True)
             colour = self.main_colour_input.colour
             colour_name = colour.colour_code
-            if colour.colour_type == "LDraw":
+            if colour.colour_type == Colourtype.LDRAW:
                 colour_name = colour.ldrawname
             dlg = QMessageBox(self)
             dlg.setWindowTitle("Override Colours?")
@@ -265,9 +265,13 @@ class SubpartTab(QWidget):
         self.setDisabled(False)
 
     def map_colours_to_LDraw(self):
+        checked_categories = self.main_window.config["Convert_To_LDraw_Colours"]["default_colour_categories"]
+        if self.main_window.previous_colour_categories is not None:
+            checked_categories = self.main_window.previous_colour_categories
         categories_dialog = ColourCategoriesDialog(
             message="Select Colour Categories Direct/HTML will be matched with.\n"
-                    "(Only Reversible by reloading and may take a while)"
+                    "(Only Reversible by reloading and may take a while)",
+            checked_categories=checked_categories
         )
 
         self.main_window.show_loading_screen("Mapping Colours\nCould take a bit of time")
@@ -277,6 +281,7 @@ class SubpartTab(QWidget):
             if len(colour_categories) == 0:
                 QMessageBox.warning(self, "Nothing Selected", "No Categories selected\nMapping Aborted")
                 return
+            self.main_window.previous_colour_categories = colour_categories
             self.main_window.disable_settings(True)
             self.subpart.map_to_ldraw_colours(colour_categories)
             self.refresh_content()
@@ -339,14 +344,14 @@ class SubpartTab(QWidget):
         self.map_colours_button.deleteLater()
         self.merge_colours_button.deleteLater()
         self.main_colour_input.label.setText("Subpart Colour")
-        self.main_colour_input.changecolour(self.subpart.main_colour, False)
+        self.main_colour_input.change_colour(self.subpart.main_colour, False)
         self.multicolour_view_enabled = False
 
     def refresh_content(self):
         if not self.subpart.multicolour:
             if self.multicolour_view_enabled:
                 self._change_to_single_colour_view()
-            self.main_colour_input.changecolour(self.subpart.main_colour, send_emit=False, set_text=True)
+            self.main_colour_input.change_colour(self.subpart.main_colour, send_emit=False, set_text=True)
             self.right_info_label.setText(f"{len(self.subpart.mesh.faces)} Triangles")
         elif self.subpart.multicolour:
             self.subpartcolourlist.refresh_data()

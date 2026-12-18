@@ -27,21 +27,28 @@ from PyQt6.QtWidgets import (
     QGraphicsBlurEffect
 )
 
+import qdarktheme
+
 from ThreeDToLD.appexcetions import *
 from ThreeDToLD.model_loaders.trimeshloader import Trimeshloader
 from ThreeDToLD.model_loaders.threemfloader import Threemfloader
 from ThreeDToLD.brick_data.ldrawObject import LdrawObject, Subpart, default_part_licenses, LDrawConversionFactor, UpAxis
-from ThreeDToLD.brick_data.brick_categories import brick_categories
+from ThreeDToLD.brick_data.brick_resources import get_brick_categories
 from ThreeDToLD.ui_elements.subpartPanel import SubpartPanel
 from ThreeDToLD.ui_elements.previewPanel import PreviewPanel, register_scheme
 from ThreeDToLD.ui_elements.line_generation_dialog import LineGenerationDialog, LinePreset
 from ThreeDToLD.ui_elements.brickcolourwidget import ColourCategoriesDialog
 from ThreeDToLD.ui_elements.exceptiondialog import ExceptionDialog
-from ThreeDToLD.ui_elements.stepsettingsdialog import StepSettingsDialog
+from ThreeDToLD.ui_elements.meshqualitydialog import MeshQualityDialog
+from ThreeDToLD.ui_elements.settingsdialog import SettingsDialog
+from ThreeDToLD.ui_elements.aboutPage import AboutPage
+from ThreeDToLD.ui_elements.updateDialog import UpdateDialog
+from ThreeDToLD.config import loadconfig
+from ThreeDToLD._version import __version__ as app_version
+from tomlkit import TOMLDocument
+from importlib import resources
 
-basedir = os.path.dirname(__file__)
-
-app_version = "1.6.2"
+basedir = resources.files("ThreeDToLD")
 
 if platform.system() == "Windows":
     try:
@@ -71,63 +78,68 @@ sys.excepthook = exception_hook
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, clipboard: QClipboard):
+    def __init__(self, clipboard: QClipboard, config: TOMLDocument):
         super().__init__()
 
-        self.clipboard = clipboard
-        self.ldraw_object = None
-        self.file_loaded = False
-        self.reload_preview = False
-        self.line_preset = LinePreset.Low
-        self.line_angle = LinePreset.Low.value
-        self.merge_vertices = False
+        self.clipboard: QClipboard = clipboard
+        self.ldraw_object: LdrawObject | None = None
+        self.file_loaded: bool = False
+        self.reload_preview: bool = False
+        self.line_preset: LinePreset = LinePreset.Low
+        self.line_angle: int = LinePreset.Low.value
+        self.merge_vertices: bool = False
+        self.config: TOMLDocument = config
+        self.previous_colour_categories: [str] | None = None
+        self.directory_selected: bool = False
+        self.subpart_panel: SubpartPanel | None = None
 
         self.setWindowTitle(f"3DToLD {app_version}")
-        self.loading_stack = QStackedLayout()
-        self.main_layout = QVBoxLayout()
-        self.settings_tabs = QTabWidget()
+        self.loading_stack: QStackedLayout = QStackedLayout()
+        self.main_layout: QVBoxLayout = QVBoxLayout()
+        self.settings_tabs: QTabWidget = QTabWidget()
 
         top_layout = QHBoxLayout()
 
     # File Selection Area:
         file_select_area = QVBoxLayout()
-        load_file_area = QGroupBox("Load File")
+        self.load_file_area = QGroupBox("Load File")
         load_file_inputs = QFormLayout()
-        load_file_area.setLayout(load_file_inputs)
-        save_file_area = QGroupBox("Save File")
+        self.load_file_area.setLayout(load_file_inputs)
+        self.save_file_area = QGroupBox("Save File")
         save_file_inputs = QFormLayout()
-        save_file_area.setLayout(save_file_inputs)
+        self.save_file_area.setLayout(save_file_inputs)
 
     # Input File Selection
         # Enable Multicolour Check
-        self.multicolour_check = QCheckBox()
+        self.multicolour_check: QCheckBox = QCheckBox()
         multicolour_label = QLabel("Multicolour ℹ️")
         multicolour_label.setToolTip("If deactivated all objects are single colour")
         load_file_inputs.addRow(multicolour_label, self.multicolour_check)
-        self.multicolour_check.setChecked(True)
+        self.multicolour_check.setChecked(self.config["Import_Settings"]["multicolour"])
 
         # Enable Multi Objects Check
-        self.multi_object_check = QCheckBox()
+        self.multi_object_check: QCheckBox = QCheckBox()
         multi_object_label = QLabel("Multiple Objects ℹ️")
         multi_object_label.setToolTip("If deactivated all submodels will be merged\n"
                                       "With multicolour unique colours are applied before merging\n"
                                       "(If the the file does not define colours)")
         load_file_inputs.addRow(multi_object_label, self.multi_object_check)
-        self.multi_object_check.setChecked(True)
+        self.multi_object_check.setChecked(self.config["Import_Settings"]["multiple_objects"])
 
         # Unit Selection
-        self.unit_input = QComboBox()
+        self.unit_input: QComboBox = QComboBox()
         self.unit_input.addItems(LDrawConversionFactor.get_membernames_as_string())
         self.unit_input.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-        category_label = QLabel("Unit ℹ️")
-        category_label.setToolTip("Unit conversion used to convert to LDraw Units.\n"
+        unit_label = QLabel("Unit ℹ️")
+        unit_label.setToolTip("Unit conversion used to convert to LDraw Units.\n"
                                   "If LDraw is selected no conversion is applied.\n"
                                   "If no Unit is found Millimeter is used by default.")
-        load_file_inputs.addRow(category_label, self.unit_input)
+        self.unit_input.setCurrentText(self.config["Import_Settings"]["unit"])
+        load_file_inputs.addRow(unit_label, self.unit_input)
 
         # Set Scale
-        self.scale_input = QDoubleSpinBox()
-        self.scale_input.setValue(1.0)
+        self.scale_input: QDoubleSpinBox = QDoubleSpinBox()
+        self.scale_input.setValue(self.config["Import_Settings"]["scale"])
         self.scale_input.setMaximum(999.999)
         self.scale_input.setMinimum(0.001)
         self.scale_input.setDecimals(3)
@@ -136,50 +148,55 @@ class MainWindow(QMainWindow):
         load_file_inputs.addRow(scale_label, self.scale_input)
 
         # Choose Up Axis
-        self.orientation_input = QComboBox()
+        self.orientation_input:QCheckBox = QComboBox()
         self.orientation_input.addItems(UpAxis.get_membernames_as_string())
         ldraw_rotation_label = QLabel("Up Axis ℹ️")
         ldraw_rotation_label.setToolTip("Choose what the up axis of the model is.\n"
                                         "If '-Y' is chosen no rotation is applied.\n"
                                         "(In LDraws coordinate system -Y is up)")
+        self.orientation_input.setCurrentText(self.config["Import_Settings"]["up_axis"])
         load_file_inputs.addRow(ldraw_rotation_label, self.orientation_input)
 
         # Use 3mf Loader Check
-        self.threemfloader_check = QCheckBox()
+        self.threemfloader_check: QCheckBox = QCheckBox()
         threemfloader_label = QLabel("Custom 3mf Loader ℹ️")
         threemfloader_label.setToolTip("Enables color support for 3mf files.\n"
                                        "MMU painting (Slic3r/Prusa/Bambu) not supported.\n"
                                        "Trimesh is used to load 3mf files when unchecked.")
         load_file_inputs.addRow(threemfloader_label, self.threemfloader_check)
-        self.threemfloader_check.setChecked(True)
+        self.threemfloader_check.setChecked(self.config["Import_Settings"]["custom_3mf_loader"])
 
         # Step Quality Settings
-        self.step_quality_button = QPushButton("Step Mesh Quality")
-        self.tol_linear = 0.1
-        self.tol_angular = 0.5
-        self.tol_relative = False
-        self.step_quality_button.clicked.connect(self.set_step_vallues)
-        load_file_inputs.addRow(self.step_quality_button)
+        self.mesh_quality_button: QPushButton = QPushButton("Mesh Quality")
+        self.apply_simplification = self.config["Import_Settings"]["Simplify"]["apply_mesh_simplification"]
+        self.use_percentage_simplification = self.config["Import_Settings"]["Simplify"]["use_percentage"]
+        self.simplification_percentage = self.config["Import_Settings"]["Simplify"]["simplification_percentage"]
+        self.simplification_face_count = self.config["Import_Settings"]["Simplify"]["simplification_face_count"]
+        self.tol_linear = self.config["Import_Settings"]["Step_Settings"]["tol_linear"]
+        self.tol_angular = self.config["Import_Settings"]["Step_Settings"]["tol_angular"]
+        self.tol_relative = self.config["Import_Settings"]["Step_Settings"]["tol_relative"]
+        self.mesh_quality_button.clicked.connect(self.open_mesh_quality_dialog)
+        load_file_inputs.addRow(self.mesh_quality_button)
 
         # File loading
         input_label = QLabel("Input File")
         load_file_inputs.addRow(input_label)
         input_layout = QHBoxLayout()
 
-        self.input_file_line = QLineEdit()
+        self.input_file_line: QLineEdit = QLineEdit()
         self.input_file_line.setPlaceholderText("Select file to load")
         self.input_file_line.setReadOnly(True)
         input_layout.addWidget(self.input_file_line)
 
-        self.load_input_button = QPushButton("Load File")
+        self.load_input_button: QPushButton = QPushButton("Load File")
         input_layout.addWidget(self.load_input_button)
         self.load_input_button.clicked.connect(self.load_file)
 
         load_file_inputs.addRow(input_layout)
 
         # Reload Button
-        self.reload_button = QPushButton("Reload Model")
-        self.reload_button.setIcon(QIcon(os.path.join(basedir, "icons", "reload-icon.svg")))
+        self.reload_button: QPushButton = QPushButton("Reload Model")
+        self.reload_button.setIcon(QIcon(str(basedir/"icons"/"reload-icon.svg")))
         self.reload_button.setToolTip("Reload model with current settings")
         self.reload_button.clicked.connect(lambda a: self.load_file(True))
         load_file_inputs.addRow(self.reload_button)
@@ -191,12 +208,12 @@ class MainWindow(QMainWindow):
         save_file_inputs.addRow(output_label)
         output_layout = QHBoxLayout()
 
-        self.output_file_line = QLineEdit()
+        self.output_file_line: QLineEdit = QLineEdit()
         self.output_file_line.setReadOnly(True)
         self.output_file_line.setPlaceholderText("Select output file")
         output_layout.addWidget(self.output_file_line)
 
-        self.select_output_button = QPushButton("Select")
+        self.select_output_button: QPushButton = QPushButton("Select")
         output_layout.addWidget(self.select_output_button)
         self.select_output_button.clicked.connect(self.select_output_file)
 
@@ -204,27 +221,27 @@ class MainWindow(QMainWindow):
 
     # Part  Area:
         part_area = QVBoxLayout()
-        part_settings_area = QGroupBox("Part Metadata")
+        self.part_metadata_area = QGroupBox("Part Metadata")
         part_settings_inputs = QFormLayout()
-        part_settings_area.setLayout(part_settings_inputs)
-        part_area.addWidget(part_settings_area)
+        self.part_metadata_area.setLayout(part_settings_inputs)
+        part_area.addWidget(self.part_metadata_area)
 
-        part_edit_area = QGroupBox("Edit Part")
-        part_edit_inputs = QFormLayout()
-        part_edit_area.setLayout(part_edit_inputs)
-        part_area.addWidget(part_edit_area)
+        self.part_edit_area = QGroupBox("Edit Part")
+        part_edit_inputs = QVBoxLayout()
+        self.part_edit_area.setLayout(part_edit_inputs)
+        part_area.addWidget(self.part_edit_area)
 
-    # Part Settings Area:
+    # Part Metadata Area:
 
         # Partname Input
-        self.partname_line = QLineEdit()
+        self.partname_line: QLineEdit = QLineEdit()
         self.partname_line.setPlaceholderText("UntitledModel")
         partname_label = QLabel("Descriptive Part Name ℹ️")
         partname_label.setToolTip("This shows up as the Partname in Editors")
         part_settings_inputs.addRow(partname_label, self.partname_line)
 
         # Bricklink Number Input
-        self.bl_number_line = QLineEdit()
+        self.bl_number_line: QLineEdit = QLineEdit()
         self.bl_number_line.setPlaceholderText("Bricklinknumber")
         bl_number_label = QLabel("BL Number(Optional) ℹ️")
         bl_number_label.setToolTip("Bricklink Studio uses this to identify a piece\n"
@@ -232,16 +249,18 @@ class MainWindow(QMainWindow):
         part_settings_inputs.addRow(bl_number_label, self.bl_number_line)
 
         # Author Input
-        self.author_line = QLineEdit()
+        self.author_line: QLineEdit = QLineEdit()
         self.author_line.setPlaceholderText("Your Name/Alias")
         author_label = QLabel("Author (Optional)ℹ️")
         author_label.setToolTip("'Realname[LDraw username]'\n"
                                 "Is used for official LDraw files\n")
+        if len(self.config["Metadata"]["default_author"]) > 0:
+            self.author_line.setText(self.config["Metadata"]["default_author"])
         part_settings_inputs.addRow(author_label, self.author_line)
 
         # Category Selection
-        self.part_category_input = QComboBox()
-        self.part_category_input.addItems(brick_categories)
+        self.part_category_input: QComboBox = QComboBox()
+        self.part_category_input.addItems(get_brick_categories())
         self.part_category_input.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self.part_category_input.setEditable(True)
         category_label = QLabel("Part Category (Recommended) ℹ️")
@@ -250,7 +269,7 @@ class MainWindow(QMainWindow):
         part_settings_inputs.addRow(category_label, self.part_category_input)
 
         # Keywords Input
-        self.keywords_line = QLineEdit()
+        self.keywords_line: QLineEdit = QLineEdit()
         self.keywords_line.setPlaceholderText("comma seperated: Wheel, Tire, Car")
         keywords_label = QLabel("Keywords (Optional) ℹ️")
         keywords_label.setToolTip("Keywords make a part easier to search.\n"
@@ -258,52 +277,161 @@ class MainWindow(QMainWindow):
         part_settings_inputs.addRow(keywords_label, self.keywords_line)
 
         # License Input
-        self.part_license_input = QComboBox()
+        self.part_license_input: QComboBox = QComboBox()
         self.part_license_input.addItems(default_part_licenses)
         self.part_license_input.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self.part_license_input.setEditable(True)
         part_license_label = QLabel("Part License (Optional) ℹ️")
         part_license_label.setToolTip("License of the Part, set your own one or use one from the list.")
+        if len(self.config["Metadata"]["default_license"]) > 0:
+            self.part_license_input.setCurrentText(self.config["Metadata"]["default_license"])
         part_settings_inputs.addRow(part_license_label, self.part_license_input)
 
         # Convert Button
-        self.convert_button = QPushButton("Convert File")
+        self.convert_button: QPushButton = QPushButton("Convert File")
         self.convert_button.clicked.connect(self.convert_file)
 
     # Part Edit Area
 
-        self.generate_outlines_button = QPushButton("Generate All Subpart Outlines")
+        self.generate_outlines_button: QPushButton = QPushButton("Generate All Subpart Outlines")
         self.generate_outlines_button.clicked.connect(self.generate_outlines)
-        part_edit_inputs.addRow(self.generate_outlines_button)
+        part_edit_inputs.addWidget(self.generate_outlines_button)
 
-        self.map_colours_button = QPushButton("Convert direct/html colours to LDraw colours")
+        self.map_colours_button: QPushButton = QPushButton("Convert direct/html colours to LDraw colours")
         self.map_colours_button.clicked.connect(self.map_to_ldraw_colours)
-        part_edit_inputs.addRow(self.map_colours_button)
+        part_edit_inputs.addWidget(self.map_colours_button)
+
+        rotation_inputs = QHBoxLayout()
+        rotation_label = QLabel("Rotation ℹ️:")
+        rotation_label.setToolTip("Rotation of the part is degrees")
+        rotation_inputs.addWidget(rotation_label)
+
+        rotation_inputs.addStretch()
+
+        xrot_label = QLabel("X:")
+        rotation_inputs.addWidget(xrot_label)
+        self.x_rotation_input: QDoubleSpinBox = QDoubleSpinBox()
+        self.x_rotation_input.setMinimum(-180)
+        self.x_rotation_input.setMaximum(180)
+        self.x_rotation_input.setSingleStep(1)
+        self.x_rotation_input.setValue(0)
+        self.x_rotation_input.setDecimals(3)
+        self.x_rotation_input.valueChanged.connect(self.transform_input_changed)
+        rotation_inputs.addWidget(self.x_rotation_input)
+
+        rotation_inputs.addStretch()
+
+        yrot_label = QLabel("Y:")
+        rotation_inputs.addWidget(yrot_label)
+        self.y_rotation_input: QDoubleSpinBox = QDoubleSpinBox()
+        self.y_rotation_input.setMinimum(-180)
+        self.y_rotation_input.setMaximum(180)
+        self.y_rotation_input.setSingleStep(1)
+        self.y_rotation_input.setValue(0)
+        self.y_rotation_input.setDecimals(3)
+        self.y_rotation_input.valueChanged.connect(self.transform_input_changed)
+        rotation_inputs.addWidget(self.y_rotation_input)
+
+        rotation_inputs.addStretch()
+
+        zrot_label = QLabel("Z:")
+        rotation_inputs.addWidget(zrot_label)
+        self.z_rotation_input: QDoubleSpinBox = QDoubleSpinBox()
+        self.z_rotation_input.setMinimum(-180)
+        self.z_rotation_input.setMaximum(180)
+        self.z_rotation_input.setSingleStep(1)
+        self.z_rotation_input.setValue(0)
+        self.z_rotation_input.setDecimals(3)
+        self.z_rotation_input.valueChanged.connect(self.transform_input_changed)
+        rotation_inputs.addWidget(self.z_rotation_input)
+
+        rotation_inputs.addStretch()
+
+        part_edit_inputs.addLayout(rotation_inputs)
+
+        translation_inputs = QHBoxLayout()
+        translation_label = QLabel("Position ℹ️:")
+        translation_label.setToolTip("Position of the part in LDraw Units.\n"
+                                     "Brick 1x1 Width = 20ldu\n"
+                                     "Brick Height(without stud) = 24ldu\n"
+                                     "Keep in mind that -Y is the up axis."
+                                     )
+        translation_inputs.addWidget(translation_label)
+
+        translation_inputs.addStretch()
+
+        xtrans_label = QLabel("X:")
+        translation_inputs.addWidget(xtrans_label)
+        self.x_translation_input: QDoubleSpinBox = QDoubleSpinBox()
+        self.x_translation_input.setMinimum(-10000)
+        self.x_translation_input.setMaximum(10000)
+        self.x_translation_input.setSingleStep(1)
+        self.x_translation_input.setValue(0)
+        self.x_translation_input.setDecimals(3)
+        self.x_translation_input.valueChanged.connect(self.transform_input_changed)
+        translation_inputs.addWidget(self.x_translation_input)
+
+        translation_inputs.addStretch()
+
+        ytrans_label = QLabel("Y:")
+        translation_inputs.addWidget(ytrans_label)
+        self.y_translation_input: QDoubleSpinBox = QDoubleSpinBox()
+        self.y_translation_input.setMinimum(-10000)
+        self.y_translation_input.setMaximum(10000)
+        self.y_translation_input.setSingleStep(1)
+        self.y_translation_input.setValue(0)
+        self.y_translation_input.setDecimals(3)
+        self.y_translation_input.valueChanged.connect(self.transform_input_changed)
+        translation_inputs.addWidget(self.y_translation_input)
+
+        translation_inputs.addStretch()
+
+        ztrans_label = QLabel("Z:")
+        translation_inputs.addWidget(ztrans_label)
+        self.z_translation_input: QDoubleSpinBox = QDoubleSpinBox()
+        self.z_translation_input.setMinimum(-10000)
+        self.z_translation_input.setMaximum(10000)
+        self.z_translation_input.setSingleStep(1)
+        self.z_translation_input.setValue(0)
+        self.z_translation_input.setDecimals(3)
+        self.z_translation_input.valueChanged.connect(self.transform_input_changed)
+        translation_inputs.addWidget(self.z_translation_input)
+
+        translation_inputs.addStretch()
+
+        part_edit_inputs.addLayout(translation_inputs)
+
+        self.apply_transform_button = QPushButton("Apply Transformations")
+        part_edit_inputs.addWidget(self.apply_transform_button)
+        self.apply_transform_button.setDisabled(True)
+        self.apply_transform_button.clicked.connect(self.apply_transform)
+        part_edit_inputs.addStretch()
 
     # Loaded File Status Label
 
-        self.loaded_file_status_label = QLabel("No file loaded")
+        self.loaded_file_status_label: QLabel = QLabel("No file loaded")
         self.loaded_file_status_label.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight)
 
     # Subpart and Color Editor Panel
         subpart_area = QWidget()
-        self.subpart_area_layout = QVBoxLayout()
+        self.subpart_area_layout: QVBoxLayout = QVBoxLayout()
         subpart_area.setLayout(self.subpart_area_layout)
 
     # Preview Panel
-        hex_bg_color = self.palette().window().color().name()
-        self.preview_panel = PreviewPanel(background_color=hex_bg_color)
+        hex_bg_color = self.get_current_background_colour()
+
+        self.preview_panel: PreviewPanel = PreviewPanel(background_color=hex_bg_color)
 
     # Loading Animation
         loading_widget = QGroupBox("Loading Screen")
         loading_widget.setStyleSheet("background-color:rgba(128, 128, 128, 0.1);")
         loading_layout = QVBoxLayout()
-        loading_pixmap = QPixmap(os.path.join(basedir, "icons", "Loading_Symbol.png"))
+        loading_pixmap = QPixmap(str(basedir/"icons"/"Loading_Symbol.png"))
         loading_symbol_label = QLabel()
         loading_symbol_label.setPixmap(loading_pixmap)
         loading_symbol_label.setAlignment(Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignHCenter)
         loading_layout.addWidget(loading_symbol_label)
-        self.loading_label = QLabel("Loading...")
+        self.loading_label: QLabel = QLabel("Loading...")
         label_font = self.loading_label.font()
         label_font.setPointSize(label_font.pointSize()*2)
         self.loading_label.setFont(label_font)
@@ -311,10 +439,18 @@ class MainWindow(QMainWindow):
         loading_layout.addWidget(self.loading_label)
         loading_widget.setLayout(loading_layout)
 
+    # Setup Menubar
+        open_settings_action = self.menuBar().addAction("Settings")
+        open_settings_action.triggered.connect(self.open_settings)
+        open_update_action = self.menuBar().addAction("Updates")
+        open_update_action.triggered.connect(self.open_update)
+        open_about_action = self.menuBar().addAction("About")
+        open_about_action.triggered.connect(self.open_about)
+
     # Add Elements to Main Layout
         top_layout.addLayout(file_select_area)
-        file_select_area.addWidget(load_file_area)
-        file_select_area.addWidget(save_file_area)
+        file_select_area.addWidget(self.load_file_area)
+        file_select_area.addWidget(self.save_file_area)
         top_layout.addLayout(part_area)
         main_settings_widget = QWidget()
         main_settings_widget.setLayout(top_layout)
@@ -330,7 +466,7 @@ class MainWindow(QMainWindow):
         self.main_layout.addWidget(self.loaded_file_status_label)
         widget = QWidget()
         widget.setLayout(self.loading_stack)
-        self.main_widget = QWidget()
+        self.main_widget: QWidget = QWidget()
         self.main_widget.setLayout(self.main_layout)
         self.main_widget.setObjectName("main_widget")
         self.main_widget.setStyleSheet(f"QWidget#main_widget {{background-color:{hex_bg_color};}}")
@@ -341,7 +477,7 @@ class MainWindow(QMainWindow):
         self.enable_load_settings()
         self.setCentralWidget(widget)
 
-    def load_file(self, reload=False):
+    def load_file(self, reload: bool=False):
         filepath = self.input_file_line.text()
         filename = os.path.basename(filepath)
         self.show_loading_screen("Loading File ...")
@@ -365,8 +501,11 @@ class MainWindow(QMainWindow):
             # This means the formats with Unknown Compatibility do not work.
             # "Unknown Compatibility (*.brep *.igs *.iges *.bdf *.msh *.inp *.diff *.mesh);;"
             dialog.setViewMode(QFileDialog.ViewMode.Detail)
+            if not self.directory_selected:
+                dialog.setDirectory(self.config["Paths"]["model_path"])
             if dialog.exec():
                 filepath = dialog.selectedFiles()[0]
+                self.directory_selected = True
             else:
                 start_loading = False
         if filepath and len(filepath) > 0 and start_loading:
@@ -383,8 +522,10 @@ class MainWindow(QMainWindow):
             else:
                 loader = Trimeshloader()
             orientation = UpAxis.from_string(self.orientation_input.currentText())
-            override_metadata = True
             unit_conversion = LDrawConversionFactor.from_string(self.unit_input.currentText())
+            simplification_factor = self.simplification_percentage if self.use_percentage_simplification else (
+                                    self.simplification_face_count
+            )
             try:
                 loaded_part = LdrawObject(autoload=False)
                 loaded_part.load_scene(filepath,
@@ -393,7 +534,10 @@ class MainWindow(QMainWindow):
                                        multicolour=multicolour,
                                        orientation=orientation,
                                        loader=loader,
-                                       unit_conversion=unit_conversion
+                                       unit_conversion=unit_conversion,
+                                       apply_simplification=self.apply_simplification,
+                                       use_percentage_simplification=self.use_percentage_simplification,
+                                       simplification_factor=simplification_factor
                                        )
             except FileTypeUnsupportedError:
                 QMessageBox.critical(self, "Unsupported Filetype", "Not a 3D object or unsupported filetype")
@@ -424,22 +568,33 @@ class MainWindow(QMainWindow):
                 self.enable_load_settings()
             else:
                 self.ldraw_object = loaded_part
-
+                if self.config["Convert_To_LDraw_Colours"]["convert_colours_on_load"]:
+                    self.ldraw_object.map_to_ldraw_colours(
+                        self.config["Convert_To_LDraw_Colours"]["default_colour_categories"])
+                if reload:
+                    self.apply_transform(True)
                 filename = ".".join(filename.split(".")[:-1])
                 name = filename
 
                 if not reload:
                     self.reset_part_settings()
-                    if len(self.ldraw_object.name) > 0:
+                    if self.config["Metadata"]["name_from_metadata"] and len(self.ldraw_object.name) > 0:
                         name = self.ldraw_object.name
 
                 self.input_file_line.setText(filepath)
 
-                if override_metadata and not reload:
-                    if len(self.ldraw_object.author) > 0:
+                if not reload:
+                    if self.config["Metadata"]["author_from_metadata"] and len(self.ldraw_object.author) > 0:
                         self.author_line.setText(self.ldraw_object.author)
-                    if self.ldraw_object.part_license is not None and len(self.ldraw_object.part_license) > 0:
+                    else:
+                        self.author_line.setText(self.config["Metadata"]["default_author"])
+                    if self.config["Metadata"]["license_from_metadata"] and self.ldraw_object.part_license is not None and len(self.ldraw_object.part_license) > 0:
                         self.part_license_input.setCurrentText(self.ldraw_object.part_license)
+                    else:
+                        self.part_license_input.setCurrentText(self.config["Metadata"]["default_license"])
+                self.part_category_input.clear()
+                self.part_category_input.addItems(get_brick_categories())
+                self.part_category_input.clearEditText()
 
                 filedir = os.path.dirname(filepath)
                 if not reload:
@@ -475,7 +630,6 @@ class MainWindow(QMainWindow):
 
     def select_output_file(self):
         current_path = self.output_file_line.text()
-        current_filename = os.path.basename(current_path)
         current_base_dir = os.path.dirname(current_path)
         default_filename = ""
         if len(current_path) > 0 and os.path.isdir(current_base_dir):
@@ -498,41 +652,29 @@ class MainWindow(QMainWindow):
         self.part_category_input.clearEditText()
         self.part_license_input.clearEditText()
         self.keywords_line.clear()
+        self.x_rotation_input.setValue(0)
+        self.y_rotation_input.setValue(0)
+        self.z_rotation_input.setValue(0)
+        self.x_translation_input.setValue(0)
+        self.y_translation_input.setValue(0)
+        self.z_translation_input.setValue(0)
+        self.apply_transform_button.setDisabled(True)
 
     def disable_settings(self, value: bool):
-        self.load_input_button.setDisabled(value)
-        self.output_file_line.setReadOnly(value)
-        self.select_output_button.setDisabled(value)
-        self.convert_button.setDisabled(value)
-        self.partname_line.setReadOnly(value)
-        self.bl_number_line.setReadOnly(value)
-        self.author_line.setReadOnly(value)
-        self.reload_button.setDisabled(value)
-        self.multicolour_check.setDisabled(value)
-        self.multi_object_check.setDisabled(value)
-        self.threemfloader_check.setDisabled(value)
-        self.scale_input.setDisabled(value)
-        self.orientation_input.setDisabled(value)
-        self.unit_input.setDisabled(value)
-        self.part_category_input.setDisabled(value)
-        self.part_license_input.setDisabled(value)
-        self.keywords_line.setReadOnly(value)
-        self.generate_outlines_button.setDisabled(value)
-        self.map_colours_button.setDisabled(value)
         self.settings_tabs.tabBar().setDisabled(value)
-        self.step_quality_button.setDisabled(value)
+        self.load_file_area.setDisabled(value)
+        self.reload_button.setDisabled(value)
+        self.save_file_area.setDisabled(value)
+        self.part_metadata_area.setDisabled(value)
+        self.part_edit_area.setDisabled(value)
         if self.file_loaded:
             self.subpart_panel.setDisabled(value)
 
+    def transform_input_changed(self):
+        self.apply_transform_button.setEnabled(True)
+
     def enable_load_settings(self):
-        self.multicolour_check.setDisabled(False)
-        self.multi_object_check.setDisabled(False)
-        self.threemfloader_check.setDisabled(False)
-        self.scale_input.setDisabled(False)
-        self.load_input_button.setDisabled(False)
-        self.orientation_input.setDisabled(False)
-        self.unit_input.setDisabled(False)
-        self.step_quality_button.setDisabled(False)
+        self.load_file_area.setEnabled(True)
 
     def enable_reload(self):
         self.reload_preview = True
@@ -544,20 +686,34 @@ class MainWindow(QMainWindow):
 
     def convert_file(self):
         self.disable_settings(True)
+        if self.ldraw_object.contains_alpha_colours():
+            answer = QMessageBox.warning(
+                self,
+                "Contains Transparent Direct Colours",
+                "The part has Transparent Direct Colours. "
+                "They are an intermediate colours not supported in other LDraw software. "
+                "Please change them to LDraw colours or set the alpha value to '255'."
+                "\n"
+                "\nConvert anyway?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+            )
+            if answer == QMessageBox.StandardButton.No:
+                self.disable_settings(False)
+                return
         partname = self.partname_line.text()
         if len(partname) == 0:
             partname = "UntitledModel"
             answer = QMessageBox.warning(
                 self,
                 "No Partname",
-                f"No partname was set.\nWant to save as 'UntitledModel'",
+                f"No partname was set.\n\nSave as 'UntitledModel'?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
             )
             if answer == QMessageBox.StandardButton.No:
                 self.disable_settings(False)
                 return
         category = self.part_category_input.currentText()
-        if category not in brick_categories and len(category) > 0:
+        if category not in get_brick_categories() and len(category) > 0:
             answer = QMessageBox.warning(
                 self,
                 "Unofficial Category",
@@ -614,7 +770,7 @@ class MainWindow(QMainWindow):
             )
             exception_info.exec()
         else:
-            QMessageBox.information(self, "Conversion Successfull", f"Model was saved to {filepath}")
+            QMessageBox.information(self, "Conversion Successful", f"Model was saved to {filepath}")
         self.disable_settings(False)
 
     def generate_outlines(self):
@@ -628,9 +784,13 @@ class MainWindow(QMainWindow):
             self.enable_reload()
 
     def map_to_ldraw_colours(self):
+        checked_categories = self.config["Convert_To_LDraw_Colours"]["default_colour_categories"]
+        if self.previous_colour_categories is not None:
+            checked_categories = self.previous_colour_categories
         categories_dialog = ColourCategoriesDialog(
             message="Select Colour Categories Direct/HTML will be matched with.\n"
-                    "(Only Reversible by reloading and may take a while)"
+                    "(Only Reversible by reloading and may take a while)",
+            checked_categories=checked_categories
         )
 
         self.show_loading_screen("Mapping Colours\nCould take a bit of time")
@@ -640,6 +800,7 @@ class MainWindow(QMainWindow):
             if len(colour_categories) == 0:
                 QMessageBox.warning(self, "Nothing Selected", "No Categories selected\nMapping Aborted")
                 return
+            self.previous_colour_categories = colour_categories
             self.disable_settings(True)
             self.ldraw_object.map_to_ldraw_colours(colour_categories)
             self.subpart_panel.update_children()
@@ -647,12 +808,36 @@ class MainWindow(QMainWindow):
             self.enable_reload()
         self.hide_loading_screen()
 
-    def set_step_vallues(self):
-        step_dialog = StepSettingsDialog(self, self.tol_linear, self.tol_angular, self.tol_relative)
-        if step_dialog.exec():
-            self.tol_linear = step_dialog.tol_linear
-            self.tol_angular = step_dialog.tol_angular
-            self.tol_relative = step_dialog.tol_relative
+    def apply_transform(self, zero_check=False):
+        if not zero_check:
+            self.show_loading_screen("Applying Transformation")
+            self.disable_settings(True)
+        self.apply_transform_button.setDisabled(True)
+        angles = [self.x_rotation_input.value(), self.y_rotation_input.value(), self.z_rotation_input.value()]
+        translation = [self.x_translation_input.value(), self.y_translation_input.value(), self.z_translation_input.value()]
+        if not (zero_check and
+            angles[0]==0 and angles[1]==0 and angles[2]==0 and
+            translation[0]==0 and translation[1]==0 and translation[2]==0
+        ):
+            self.ldraw_object.apply_transform(angles=angles, translation=translation)
+        if not zero_check:
+            self.disable_settings(False)
+            self.enable_reload()
+            self.hide_loading_screen()
+
+
+    def open_mesh_quality_dialog(self):
+        mesh_dialog = MeshQualityDialog(self, self.tol_linear, self.tol_angular, self.tol_relative,
+                                        self.apply_simplification, self.use_percentage_simplification,
+                                        self.simplification_percentage, self.simplification_face_count)
+        if mesh_dialog.exec():
+            self.tol_linear = mesh_dialog.tol_linear
+            self.tol_angular = mesh_dialog.tol_angular
+            self.tol_relative = mesh_dialog.tol_relative
+            self.apply_simplification = mesh_dialog.apply_mesh_simplification
+            self.use_percentage_simplification = mesh_dialog.use_percentage
+            self.simplification_percentage = mesh_dialog.simplification_percentage
+            self.simplification_face_count = mesh_dialog.simplification_face_count
 
     def show_loading_screen(self, message: str = "Loading ..."):
         loading_blurr = QGraphicsBlurEffect()
@@ -666,8 +851,27 @@ class MainWindow(QMainWindow):
         self.main_widget.setGraphicsEffect(None)
         self.loading_stack.setCurrentIndex(0)
 
+    def open_settings(self):
+        settings_dia = SettingsDialog(self)
+        settings_dia.exec()
+        if settings_dia.config_changed:
+            self.config = settings_dia.config
 
-def ldu_float_to_string(number: float | int):
+    def open_about(self):
+        about_page = AboutPage(self)
+        about_page.exec()
+
+    def open_update(self):
+        update_dialog = UpdateDialog(self)
+        update_dialog.exec()
+
+    def get_current_background_colour(self):
+        current_palette = qdarktheme.load_palette(self.config["Theme"]["mode"])
+        background_colour = current_palette.window().color().name()
+        return background_colour
+
+
+def ldu_float_to_string(number: float | int) -> str:
     number *= 0.4
     if number >= 1000:
         return f"{(number / 1000):.2f}m"
@@ -677,11 +881,16 @@ def ldu_float_to_string(number: float | int):
 
 
 def run():
+    config, _ = loadconfig()
     register_scheme()
     app = QApplication([0])
-    app.setWindowIcon(QIcon(os.path.join(basedir, "icons", "3DToLD_icon.ico")))
+    if config["Theme"]["use_accent_colour"]:
+        qdarktheme.setup_theme(config["Theme"]["mode"], custom_colors={"primary": config["Theme"]["accent_colour"]})
+    else:
+        qdarktheme.setup_theme(config["Theme"]["mode"])
+    app.setWindowIcon(QIcon(str(basedir/"icons"/"3DToLD_icon.ico")))
 
-    window = MainWindow(app.clipboard())
+    window = MainWindow(app.clipboard(), config)
 
     window.show()
 
