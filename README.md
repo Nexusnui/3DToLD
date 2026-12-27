@@ -46,7 +46,7 @@ I cannot guaranty that all possible variations/features of these filetypes work.
 - The preview may not show objects properly if they are larger the 20 meters(for what could you need a piece that big anyway?).
 - On MacOS: Terminal window in the background, since pipx uses it to run a virtual environment
 # Contributing:  
-There are currently wip instructions on how to setup a development environment in [Building Instructions](build-resources/BUILDING.md) for setting up an development environment.
+There are currently wip instructions on how to setup a development environment in [Building Instructions](build-resources/BUILDING.md).
 
 ---
 Prior to release 1.6.0 this software was called "Convert To LDraw".  
