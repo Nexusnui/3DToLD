@@ -17,7 +17,7 @@ datas = [
     ('ThreeDToLD/ui_elements/environment',
      'ThreeDToLD/ui_elements/environment'),
     ('ThreeDToLD/default_config.toml', 'ThreeDToLD'),
-    ('ThreeDToLD/install_info', 'ThreeDToLD'),
+    ('build-resources/macos/install_info', 'ThreeDToLD'),
 ]
 
 datas += collect_data_files('collada')
